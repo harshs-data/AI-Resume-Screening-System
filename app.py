@@ -1,305 +1,197 @@
 """
-app.py [v12 FINAL]
-SPEED FIX: Models preloaded in background thread at startup.
-           First request will also be fast.
+app.py — Python ML Microservice
+-------------------------------
+Exposes the NLP, FAISS vector search, SerpAPI job fetching, 4-signal ranking,
+and RAG/XAI pipeline as a lightweight JSON service for the Express.js backend.
 """
-import os, uuid, traceback, time, json, shutil, threading
-from functools import wraps
-from flask import (Flask, render_template, request, redirect,
-                   url_for, flash, jsonify, session)
+import json
+import os
+import threading
+import time
+import traceback
+import uuid
+
+from flask import Flask, jsonify, request
 from werkzeug.utils import secure_filename
+
 from resumeai import config
-from resumeai.database import (init_db, create_user, verify_user, get_user,
-                               get_user_by_email, set_reset_token, reset_password,
-                               save_resume, get_resumes, save_result, get_results,
-                               save_feedback, set_theme)
+from resumeai.extraction.experience_extractor import extract_experience
+from resumeai.extraction.resume_intelligence import (
+    build_multisection_embedding,
+    build_semantic_queries,
+    detect_resume_domain,
+    extract_career_intent,
+)
+from resumeai.extraction.resume_parser import extract_raw_text, split_sections
+from resumeai.extraction.skill_extractor import extract_skills
+from resumeai.ranking.explainability import attach_explainability
+from resumeai.ranking.rag_engine import run_rag_pipeline
+from resumeai.ranking.ranking_engine import rank_jobs
+from resumeai.retrieval.embedding_engine import get_model
+from resumeai.retrieval.job_fetcher import get_jobs_for_resume
+from resumeai.retrieval.vector_store import get_resume_store, save_all_stores, store_resume
+from resumeai.extraction.skill_extractor import _nlp
+from resumeai.extraction.resume_intelligence import _get_matrix
 
 app = Flask(__name__)
-app.secret_key = config.SECRET_KEY
-app.config["UPLOAD_FOLDER"]      = config.UPLOAD_FOLDER
+app.config["UPLOAD_FOLDER"] = config.UPLOAD_FOLDER
 app.config["MAX_CONTENT_LENGTH"] = config.MAX_CONTENT_MB * 1024 * 1024
 
-for d in [config.UPLOAD_FOLDER, config.VECTOR_STORE_DIR, config.USER_DATA_DIR]:
+for d in [config.UPLOAD_FOLDER, config.VECTOR_STORE_DIR]:
     os.makedirs(d, exist_ok=True)
 
-_cache: dict = {}
 _models_ready = False
 
-# ══════════════════════════════════════════════════════
-# SPEED FIX: Preload all models at startup
-# ══════════════════════════════════════════════════════
+
 def _preload():
+    """Preload SentenceTransformer, spaCy, and domain anchor embeddings at startup."""
     global _models_ready
-    print("[startup] Loading models in background...")
+    print("[ml] Loading models in background...")
     t0 = time.time()
     try:
-        from resumeai.retrieval.embedding_engine import get_model
-        get_model()                          # SentenceTransformer ~5s
-        from resumeai.extraction.skill_extractor import _nlp
-        _nlp()                               # spaCy ~3s
-        from resumeai.extraction.resume_intelligence import _get_matrix
-        _get_matrix()                        # domain anchors ~1s
+        get_model()
+        _nlp()
+        _get_matrix()
         _models_ready = True
-        print(f"[startup] ✅ Models ready in {round(time.time()-t0,1)}s — first request will be fast!")
+        print(f"[ml] Models ready in {round(time.time() - t0, 1)}s")
     except Exception as e:
-        print(f"[startup] Model load error: {e}")
+        print(f"[ml] Model load error: {e}")
+
 
 threading.Thread(target=_preload, daemon=True).start()
 
-# ──────────────────────────────────────────────────────
-def login_required(f):
-    @wraps(f)
-    def dec(*a, **kw):
-        if "uid" not in session:
-            flash("Please login first.", "warning")
-            return redirect(url_for("login"))
-        return f(*a, **kw)
-    return dec
 
-def cur_user():
-    if "uid" in session: return get_user(session["uid"])
-    return None
+def _allowed_file(filename: str) -> bool:
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in config.ALLOWED_EXTS
 
-@app.context_processor
-def inject():
-    return {"current_user": cur_user(), "models_ready": _models_ready}
 
-def _ok(fn):
-    return "." in fn and fn.rsplit(".",1)[1].lower() in config.ALLOWED_EXTS
+def _parse_countries(raw_countries) -> list[str]:
+    if isinstance(raw_countries, list):
+        cleaned = [str(c).strip() for c in raw_countries if str(c).strip()]
+        return cleaned or ["United States", "United Kingdom"]
+    if isinstance(raw_countries, str) and raw_countries.strip():
+        try:
+            parsed = json.loads(raw_countries)
+            if isinstance(parsed, list):
+                cleaned = [str(c).strip() for c in parsed if str(c).strip()]
+                if cleaned:
+                    return cleaned
+        except json.JSONDecodeError:
+            cleaned = [c.strip() for c in raw_countries.split(",") if c.strip()]
+            if cleaned:
+                return cleaned
+    return ["United States", "United Kingdom"]
 
-# ══════════════════════════════════════════════════════
-# AUTH
-# ══════════════════════════════════════════════════════
-@app.route("/register", methods=["GET","POST"])
-def register():
-    if "uid" in session: return redirect(url_for("dashboard"))
-    if request.method == "POST":
-        name=request.form.get("name","").strip()
-        email=request.form.get("email","").strip()
-        pw=request.form.get("password","")
-        pw2=request.form.get("password2","")
-        if not name or not email or not pw:
-            flash("All fields required.","danger")
-        elif pw != pw2:
-            flash("Passwords do not match.","danger")
-        elif len(pw) < 6:
-            flash("Password must be at least 6 characters.","danger")
-        else:
-            ok, msg = create_user(name, email, pw)
-            flash(msg, "success" if ok else "danger")
-            if ok: return redirect(url_for("login"))
-    return render_template("auth/register.html")
 
-@app.route("/login", methods=["GET","POST"])
-def login():
-    if "uid" in session: return redirect(url_for("dashboard"))
-    if request.method == "POST":
-        u = verify_user(request.form.get("email",""), request.form.get("password",""))
-        if u:
-            session["uid"]   = u["id"]
-            session["uname"] = u["name"]
-            session["theme"] = u.get("theme","light")
-            flash(f"Welcome back, {u['name']}! 👋","success")
-            return redirect(url_for("dashboard"))
-        flash("Wrong email or password.","danger")
-    return render_template("auth/login.html")
+@app.route("/health", methods=["GET"])
+@app.route("/api/status", methods=["GET"])
+def api_status():
+    return jsonify({
+        "status": "ok",
+        "models_ready": _models_ready,
+        "resume_store": get_resume_store().size(),
+        "countries": config.ALL_COUNTRIES,
+    })
 
-@app.route("/logout")
-def logout():
-    session.clear()
-    flash("Logged out successfully.","info")
-    return redirect(url_for("login"))
 
-@app.route("/forgot-password", methods=["GET","POST"])
-def forgot_password():
-    if request.method == "POST":
-        email = request.form.get("email","")
-        u = get_user_by_email(email)
-        if u:
-            token = set_reset_token(email)
-            link  = url_for("reset_pw", token=token, _external=True)
-            flash(f"Reset link (share this): {link}","info")
-        else:
-            flash("Email not found.","danger")
-    return render_template("auth/forgot_password.html")
-
-@app.route("/reset-password/<token>", methods=["GET","POST"])
-def reset_pw(token):
-    if request.method == "POST":
-        pw=request.form.get("password",""); pw2=request.form.get("password2","")
-        if pw != pw2: flash("Passwords do not match.","danger")
-        elif len(pw) < 6: flash("Min 6 characters.","danger")
-        else:
-            ok, msg = reset_password(token, pw)
-            flash(msg, "success" if ok else "danger")
-            if ok: return redirect(url_for("login"))
-    return render_template("auth/reset_password.html", token=token)
-
-# ══════════════════════════════════════════════════════
-# MAIN PAGES
-# ══════════════════════════════════════════════════════
-@app.route("/")
-def home():
-    return render_template("home.html")
-
-@app.route("/dashboard")
-@login_required
-def dashboard():
-    u = cur_user()
-    return render_template("dashboard.html", user=u,
-        resumes=get_resumes(session["uid"]),
-        results=get_results(session["uid"], 5))
-
-@app.route("/upload")
-@login_required
-def upload():
-    return render_template("upload.html",
-        resumes=get_resumes(session["uid"]),
-        countries=config.ALL_COUNTRIES,
-        models_ready=_models_ready)
-
-@app.route("/process", methods=["POST"])
-@login_required
-def process():
-    f = request.files.get("resume")
-    if not f or not f.filename:
-        flash("No file selected.","danger"); return redirect(url_for("upload"))
-    if not _ok(f.filename):
-        flash("PDF, DOCX or TXT only.","danger"); return redirect(url_for("upload"))
-
-    selected = request.form.getlist("countries") or ["United States","United Kingdom"]
-    uid  = session["uid"]
-    fn   = secure_filename(f.filename)
-    path = os.path.join(config.UPLOAD_FOLDER, f"{uuid.uuid4().hex}_{fn}")
-    f.save(path)
-
-    # Save CV for user
-    udir = os.path.join(config.USER_DATA_DIR, str(uid))
-    os.makedirs(udir, exist_ok=True)
-    stored = os.path.join(udir, fn)
-    shutil.copy(path, stored)
-    res_db_id = save_resume(uid, fn, stored)
-
-    rid = uuid.uuid4().hex
-    _cache[rid] = {"status":"processing","filename":fn}
+@app.route("/analyze", methods=["POST"])
+def analyze():
+    """
+    Accept either:
+      1) multipart/form-data with 'resume' file and optional 'countries'
+      2) application/json with 'file_path' (existing saved CV) and optional 'countries'
+    """
+    temp_path = None
+    target_path = None
+    filename = None
 
     try:
-        T = time.time()
+        if request.is_json:
+            body = request.get_json(silent=True) or {}
+            file_path = body.get("file_path", "").strip()
+            if not file_path or not os.path.isfile(file_path):
+                return jsonify({"error": "Valid file_path is required."}), 400
+            if not _allowed_file(file_path):
+                return jsonify({"error": "PDF, DOCX or TXT only."}), 400
+            target_path = file_path
+            filename = os.path.basename(file_path)
+            countries = _parse_countries(body.get("countries"))
+        else:
+            f = request.files.get("resume")
+            if not f or not f.filename:
+                return jsonify({"error": "No resume file provided."}), 400
+            if not _allowed_file(f.filename):
+                return jsonify({"error": "PDF, DOCX or TXT only."}), 400
+            filename = secure_filename(f.filename)
+            temp_path = os.path.join(config.UPLOAD_FOLDER, f"{uuid.uuid4().hex}_{filename}")
+            f.save(temp_path)
+            target_path = temp_path
+            countries = _parse_countries(
+                request.form.getlist("countries") or request.form.get("countries")
+            )
 
-        from resumeai.extraction.resume_parser import extract_raw_text, split_sections
-        raw = extract_raw_text(path)
+        t0 = time.time()
+
+        raw = extract_raw_text(target_path)
         if not raw.strip():
-            flash("Cannot read file.","danger"); return redirect(url_for("upload"))
+            return jsonify({"error": "Cannot extract readable text from resume."}), 400
         sections = split_sections(raw)
-        print(f"[app] Parse {round(time.time()-T,1)}s")
 
-        from resumeai.extraction.skill_extractor import extract_skills
         skills = extract_skills(raw)
+        exp = extract_experience(raw)
+        yrs = exp["years"]
 
-        from resumeai.extraction.experience_extractor import extract_experience
-        exp = extract_experience(raw); yrs = exp["years"]
-        print(f"[app] Skills:{len(skills)} Exp:{yrs}y  {round(time.time()-T,1)}s")
-
-        from resumeai.extraction.resume_intelligence import (build_multisection_embedding,
-            detect_resume_domain, extract_career_intent, build_semantic_queries)
-        emb    = build_multisection_embedding(sections)
+        emb = build_multisection_embedding(sections)
         domain = detect_resume_domain(emb)
         intent = extract_career_intent(sections, " ".join(skills[:8]))
-        qs     = build_semantic_queries(sections, skills, emb, yrs)
-        edu    = sections.get("education","")
-        print(f"[app] Domain:{domain['domain_label']}  {round(time.time()-T,1)}s")
+        qs = build_semantic_queries(sections, skills, emb, yrs)
+        edu = sections.get("education", "")
 
-        from resumeai.retrieval.vector_store import store_resume, save_all_stores
-        store_resume(emb,{"filename":fn,"skills":skills,
-                          "experience_years":yrs,"domain":domain["domain_label"]})
+        store_resume(emb, {
+            "filename": filename,
+            "skills": skills,
+            "experience_years": yrs,
+            "domain": domain["domain_label"],
+        })
 
-        from resumeai.retrieval.job_fetcher import get_jobs_for_resume
-        jobs = get_jobs_for_resume(skills, yrs, raw, qs, countries=selected)
+        jobs = get_jobs_for_resume(skills, yrs, raw, qs, countries=countries)
         if not jobs:
-            flash("No jobs found. Check SERPAPI_KEY or try different countries.","danger")
-            return redirect(url_for("upload"))
-        print(f"[app] Jobs:{len(jobs)}  {round(time.time()-T,1)}s")
+            return jsonify({
+                "error": "No jobs found. Check SERPAPI_KEY or try different countries."
+            }), 404
 
-        from resumeai.ranking.ranking_engine import rank_jobs
-        ranked = rank_jobs(jobs, emb, skills, yrs, raw, domain, edu_text=edu)[:10]
-
-        from resumeai.ranking.explainability import attach_explainability
+        ranked = rank_jobs(jobs, emb, skills, yrs, raw, domain, edu_text=edu)[:config.TOP_K_JOBS]
         ranked = attach_explainability(ranked, skills, yrs, edu_text=edu)
-
-        from resumeai.ranking.rag_engine import run_rag_pipeline
         ranked = run_rag_pipeline(emb, skills, yrs, jobs, ranked, domain, intent)
 
         save_all_stores()
-        total = round(time.time()-T,1)
-        print(f"[app] ✅ Done in {total}s")
+        total_time = round(time.time() - t0, 1)
 
-        top = ranked[0]["final_score"] if ranked else 0
-        db_rid = save_result(uid, res_db_id, ranked, selected, len(jobs), top, domain["domain_label"])
-
-        _cache[rid] = {
-            "status":"done","filename":fn,"experience":exp,"domain":domain,
-            "results":ranked,"total_jobs":len(jobs),"countries":selected,
-            "total_countries":len(selected),"processing_time":total,"db_result_id":db_rid,
-        }
-        return redirect(url_for("results", result_id=rid))
+        return jsonify({
+            "filename": filename,
+            "skills": skills,
+            "experience": exp,
+            "domain": {
+                "domain_label": domain["domain_label"],
+                "domain_score": round(float(domain["domain_score"]), 4),
+            },
+            "results": ranked,
+            "total_jobs": len(jobs),
+            "countries": countries,
+            "processing_time": total_time,
+        })
 
     except Exception as e:
         traceback.print_exc()
-        flash(f"Error: {e}","danger")
-        _cache.pop(rid,None)
-        return redirect(url_for("upload"))
+        return jsonify({"error": str(e)}), 500
     finally:
-        if os.path.exists(path): os.remove(path)
+        if temp_path and os.path.exists(temp_path):
+            os.remove(temp_path)
 
-@app.route("/processing/<rid>")
-@login_required
-def processing(rid):
-    if _cache.get(rid,{}).get("status")=="done":
-        return redirect(url_for("results",result_id=rid))
-    return render_template("processing.html", result_id=rid)
-
-@app.route("/results/<result_id>")
-@login_required
-def results(result_id):
-    data = _cache.get(result_id)
-    if not data or data.get("status")!="done":
-        flash("Session expired. Upload again.","warning")
-        return redirect(url_for("upload"))
-    return render_template("results.html", data=data, result_id=result_id)
-
-@app.route("/history")
-@login_required
-def history():
-    return render_template("history.html", results=get_results(session["uid"],20))
-
-@app.route("/feedback", methods=["POST"])
-@login_required
-def feedback():
-    save_feedback(session["uid"], request.form.get("result_id"),
-                  request.form.get("job_title",""),
-                  int(request.form.get("rating",3)),
-                  request.form.get("comment",""))
-    flash("Thank you for your feedback! ⭐","success")
-    return redirect(request.referrer or url_for("dashboard"))
-
-@app.route("/toggle-theme", methods=["POST"])
-@login_required
-def toggle_theme():
-    t = "dark" if session.get("theme","light")=="light" else "light"
-    session["theme"] = t
-    set_theme(session["uid"], t)
-    return jsonify({"theme":t})
-
-@app.route("/api/status")
-def api_status():
-    from resumeai.retrieval.vector_store import get_resume_store
-    return jsonify({"status":"ok","version":"12.0","models_ready":_models_ready,
-                    "resume_store":get_resume_store().size()})
 
 if __name__ == "__main__":
-    print("="*55)
-    print("  ResumeAI FYP v12")
-    print("  Open: http://127.0.0.1:5000")
-    print("  Models loading in background — first request fast!")
-    print("="*55)
-    app.run(debug=False, host="0.0.0.0", port=5000, threaded=True)
+    port = int(os.getenv("ML_PORT", "5001"))
+    print("=" * 55)
+    print(f"  ResumeAI Python ML Service on http://127.0.0.1:{port}")
+    print("=" * 55)
+    app.run(debug=False, host="0.0.0.0", port=port, threaded=True)
