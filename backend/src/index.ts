@@ -2,8 +2,11 @@ import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { env } from "./config/env";
 import { checkDatabaseHealth, connectDatabase, disconnectDatabase } from "./db/prisma";
+import { AppError } from "./lib/errors";
 import { httpLogger, logger } from "./lib/logger";
 import { authRouter } from "./routes/auth.routes";
+import { userRouter } from "./routes/user.routes";
+import { workspaceRouter } from "./routes/workspace.routes";
 
 const app = express();
 
@@ -27,8 +30,15 @@ app.get("/health", async (_req: Request, res: Response) => {
 });
 
 app.use("/api/auth", authRouter);
+app.use("/api/user", userRouter);
+app.use("/api", workspaceRouter);
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof AppError) {
+    res.status(err.statusCode).json({ error: err.message });
+    return;
+  }
+
   logger.error({ err }, "Unhandled server error");
   res.status(500).json({ error: "Internal server error" });
 });

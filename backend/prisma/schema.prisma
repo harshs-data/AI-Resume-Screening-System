@@ -8,14 +8,63 @@ datasource db {
 }
 
 model User {
-  id         Int      @id @default(autoincrement())
-  name       String   @db.VarChar(255)
-  email      String   @unique @db.VarChar(255)
-  password   String   @db.VarChar(255)
-  resetToken String?  @map("reset_token") @db.VarChar(255)
-  theme      String   @default("light") @db.VarChar(20)
-  createdAt  DateTime @default(now()) @map("created_at")
+  id         Int            @id @default(autoincrement())
+  name       String         @db.VarChar(255)
+  email      String         @unique @db.VarChar(255)
+  password   String         @db.VarChar(255)
+  resetToken String?        @map("reset_token") @db.VarChar(255)
+  theme      String         @default("light") @db.VarChar(20)
+  createdAt  DateTime       @default(now()) @map("created_at")
+  resumes    UserResume[]
+  results    UserResult[]
+  feedbacks  UserFeedback[]
 
   @@index([email], map: "idx_users_email")
   @@map("users")
+}
+
+model UserResume {
+  id         Int          @id @default(autoincrement())
+  userId     Int          @map("user_id")
+  filename   String       @db.VarChar(500)
+  filepath   String       @db.Text
+  uploadedAt DateTime     @default(now()) @map("uploaded_at")
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  results    UserResult[]
+
+  @@index([userId], map: "idx_resumes_user")
+  @@map("user_resumes")
+}
+
+model UserResult {
+  id         Int            @id @default(autoincrement())
+  userId     Int            @map("user_id")
+  resumeId   Int?           @map("resume_id")
+  resultJson String         @map("result_json") @db.Text
+  countries  String         @db.Text
+  totalJobs  Int            @map("total_jobs")
+  topScore   Float          @map("top_score") @db.Real
+  domain     String         @db.VarChar(255)
+  createdAt  DateTime       @default(now()) @map("created_at")
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resume     UserResume?    @relation(fields: [resumeId], references: [id], onDelete: SetNull)
+  feedbacks  UserFeedback[]
+
+  @@index([userId], map: "idx_results_user")
+  @@map("user_results")
+}
+
+model UserFeedback {
+  id        Int         @id @default(autoincrement())
+  userId    Int?        @map("user_id")
+  resultId  Int?        @map("result_id")
+  jobTitle  String      @map("job_title") @db.VarChar(500)
+  rating    Int         @db.SmallInt
+  comment   String      @default("") @db.Text
+  createdAt DateTime    @default(now()) @map("created_at")
+  user      User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  result    UserResult? @relation(fields: [resultId], references: [id], onDelete: SetNull)
+
+  @@index([userId], map: "idx_feedback_user")
+  @@map("user_feedback")
 }

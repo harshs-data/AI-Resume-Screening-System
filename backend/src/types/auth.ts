@@ -17,3 +17,8 @@ export interface AuthResult {
   token: string;
   user: PublicUser;
 }
+
+export interface ForgotPasswordResult {
+  message: string;
+  resetToken: string;
+}
