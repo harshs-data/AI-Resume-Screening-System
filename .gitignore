@@ -18,6 +18,11 @@ uploads/
 user_data/
 vector_stores/
 
+# Node / Next.js
+node_modules/
+.next/
+*.tsbuildinfo
+
 # OS & editor
 .DS_Store
 Thumbs.db
