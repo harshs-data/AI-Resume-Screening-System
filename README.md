@@ -104,36 +104,35 @@ Models preload in background thread at startup — first user request is also fa
 ## 📁 File Structure
 
 ```
-app.py                    ← MAIN FILE — run this
-config.py                 ← All settings and weights
-database.py               ← PostgreSQL queries (psycopg2)
-resume_parser.py          ← PDF/DOCX/TXT text extraction
-skill_extractor.py        ← spaCy NLP + skills filter
-experience_extractor.py   ← Work experience detection (all formats)
-embedding_engine.py       ← SentenceTransformer embeddings
-resume_intelligence.py    ← Domain detection + query generation
-job_fetcher.py            ← SerpAPI Google Jobs integration
-ranking_engine.py         ← FAISS + 4-signal ranking
-rag_engine.py             ← RAG explanation generation
-explainability.py         ← XAI output with all scores
-vector_store.py           ← FAISS persistence
-query_builder.py          ← Smart query generation (no garbage)
-accuracy_checker.py       ← Test accuracy of system
-test_serpapi.py           ← Test SerpAPI connection
+app.py                                    ← MAIN FILE — run this (`python app.py`)
+requirements.txt                          ← Python dependencies
+.env.example                              ← Environment variable template
 
-templates/
-  base.html               ← Navbar, dark mode, responsive
-  home.html               ← Landing page
-  dashboard.html          ← User dashboard with stats
-  upload.html             ← Resume upload + country filter
-  processing.html         ← Loading page with steps
-  results.html            ← Job recommendations table
-  history.html            ← Past analyses
-  auth/
-    login.html            ← Login form
-    register.html         ← Registration form
-    forgot_password.html  ← Forgot password
-    reset_password.html   ← Reset password
+resumeai/
+  config.py                               ← All settings, paths, and weights
+  database.py                             ← PostgreSQL queries (psycopg2)
+  extraction/
+    resume_parser.py                      ← PDF/DOCX/TXT text extraction
+    skill_extractor.py                    ← spaCy NLP + skills filter
+    experience_extractor.py               ← Work experience detection (all formats)
+    resume_intelligence.py                ← Domain detection + query generation
+  retrieval/
+    embedding_engine.py                   ← SentenceTransformer embeddings
+    vector_store.py                       ← FAISS persistence
+    query_builder.py                      ← Smart query generation (no garbage)
+    job_fetcher.py                        ← SerpAPI Google Jobs integration
+  ranking/
+    ranking_engine.py                     ← FAISS + 4-signal ranking
+    explainability.py                     ← XAI output with all scores
+    rag_engine.py                         ← RAG explanation generation
+
+scripts/
+  accuracy_checker.py                     ← Test accuracy of system (`python scripts/accuracy_checker.py`)
+  test_serpapi.py                         ← Test SerpAPI connection (`python scripts/test_serpapi.py`)
+
+docs/
+  FILE.md                                 ← Major project report blueprint
+  BLAST_Major_Project_Report_Edited1.docx ← Reference report template
 ```
 
 ---
@@ -145,7 +144,7 @@ templates/
 | `psycopg2 error` | Run: `pip install psycopg2-binary` |
 | `can't connect to database` | Check DB_PASSWORD in .env |
 | `No module named spacy` | Run: `pip install spacy` then `python -m spacy download en_core_web_sm` |
-| `No jobs found` | Run `python test_serpapi.py` to check API |
+| `No jobs found` | Run `python scripts/test_serpapi.py` to check API |
 | `Slow first run` | Normal — models loading. Subsequent runs are faster |
 "# AI-Resume-Screening-System" 
 "# AI-Resume-Screening-System" 

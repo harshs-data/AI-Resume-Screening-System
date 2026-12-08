@@ -8,11 +8,11 @@ from functools import wraps
 from flask import (Flask, render_template, request, redirect,
                    url_for, flash, jsonify, session)
 from werkzeug.utils import secure_filename
-import config
-from database import (init_db, create_user, verify_user, get_user,
-                      get_user_by_email, set_reset_token, reset_password,
-                      save_resume, get_resumes, save_result, get_results,
-                      save_feedback, set_theme)
+from resumeai import config
+from resumeai.database import (init_db, create_user, verify_user, get_user,
+                               get_user_by_email, set_reset_token, reset_password,
+                               save_resume, get_resumes, save_result, get_results,
+                               save_feedback, set_theme)
 
 app = Flask(__name__)
 app.secret_key = config.SECRET_KEY
@@ -33,11 +33,11 @@ def _preload():
     print("[startup] Loading models in background...")
     t0 = time.time()
     try:
-        from embedding_engine import get_model
+        from resumeai.retrieval.embedding_engine import get_model
         get_model()                          # SentenceTransformer ~5s
-        from skill_extractor import _nlp
+        from resumeai.extraction.skill_extractor import _nlp
         _nlp()                               # spaCy ~3s
-        from resume_intelligence import _get_matrix
+        from resumeai.extraction.resume_intelligence import _get_matrix
         _get_matrix()                        # domain anchors ~1s
         _models_ready = True
         print(f"[startup] ✅ Models ready in {round(time.time()-t0,1)}s — first request will be fast!")
@@ -186,21 +186,21 @@ def process():
     try:
         T = time.time()
 
-        from resume_parser import extract_raw_text, split_sections
+        from resumeai.extraction.resume_parser import extract_raw_text, split_sections
         raw = extract_raw_text(path)
         if not raw.strip():
             flash("Cannot read file.","danger"); return redirect(url_for("upload"))
         sections = split_sections(raw)
         print(f"[app] Parse {round(time.time()-T,1)}s")
 
-        from skill_extractor import extract_skills
+        from resumeai.extraction.skill_extractor import extract_skills
         skills = extract_skills(raw)
 
-        from experience_extractor import extract_experience
+        from resumeai.extraction.experience_extractor import extract_experience
         exp = extract_experience(raw); yrs = exp["years"]
         print(f"[app] Skills:{len(skills)} Exp:{yrs}y  {round(time.time()-T,1)}s")
 
-        from resume_intelligence import (build_multisection_embedding,
+        from resumeai.extraction.resume_intelligence import (build_multisection_embedding,
             detect_resume_domain, extract_career_intent, build_semantic_queries)
         emb    = build_multisection_embedding(sections)
         domain = detect_resume_domain(emb)
@@ -209,24 +209,24 @@ def process():
         edu    = sections.get("education","")
         print(f"[app] Domain:{domain['domain_label']}  {round(time.time()-T,1)}s")
 
-        from vector_store import store_resume, save_all_stores
+        from resumeai.retrieval.vector_store import store_resume, save_all_stores
         store_resume(emb,{"filename":fn,"skills":skills,
                           "experience_years":yrs,"domain":domain["domain_label"]})
 
-        from job_fetcher import get_jobs_for_resume
+        from resumeai.retrieval.job_fetcher import get_jobs_for_resume
         jobs = get_jobs_for_resume(skills, yrs, raw, qs, countries=selected)
         if not jobs:
             flash("No jobs found. Check SERPAPI_KEY or try different countries.","danger")
             return redirect(url_for("upload"))
         print(f"[app] Jobs:{len(jobs)}  {round(time.time()-T,1)}s")
 
-        from ranking_engine import rank_jobs
+        from resumeai.ranking.ranking_engine import rank_jobs
         ranked = rank_jobs(jobs, emb, skills, yrs, raw, domain, edu_text=edu)[:10]
 
-        from explainability import attach_explainability
+        from resumeai.ranking.explainability import attach_explainability
         ranked = attach_explainability(ranked, skills, yrs, edu_text=edu)
 
-        from rag_engine import run_rag_pipeline
+        from resumeai.ranking.rag_engine import run_rag_pipeline
         ranked = run_rag_pipeline(emb, skills, yrs, jobs, ranked, domain, intent)
 
         save_all_stores()
@@ -292,7 +292,7 @@ def toggle_theme():
 
 @app.route("/api/status")
 def api_status():
-    from vector_store import get_resume_store
+    from resumeai.retrieval.vector_store import get_resume_store
     return jsonify({"status":"ok","version":"12.0","models_ready":_models_ready,
                     "resume_store":get_resume_store().size()})
 
