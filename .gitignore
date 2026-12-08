@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+
+# Environments
+.env
+.venv/
+venv/
+ENV/
+
+# Runtime & generated data
+uploads/
+user_data/
+vector_stores/
+
+# OS & editor
+.DS_Store
+Thumbs.db
