@@ -1,12 +1,16 @@
-import { Router, type NextFunction, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { uploadResumeMiddleware } from "../middleware/upload";
 import { validateBody } from "../middleware/validate";
+import { analyzeResumeSchema } from "../schemas/analyze.schema";
 import {
   createFeedbackSchema,
   positiveIntParamSchema,
   type CreateFeedbackInput,
 } from "../schemas/workspace.schema";
+import { getMlStatus } from "../services/ml.service";
 import {
+  analyzeResume,
   createFeedback,
   getDashboardData,
   getUserResultById,
@@ -16,6 +20,11 @@ import {
 } from "../services/workspace.service";
 
 export const workspaceRouter = Router();
+
+workspaceRouter.get("/ml/status", async (_req: Request, res: Response) => {
+  const status = await getMlStatus();
+  res.status(200).json(status);
+});
 
 workspaceRouter.get(
   "/dashboard",
@@ -45,6 +54,39 @@ workspaceRouter.get(
       }
       const resumes = await listUserResumes(req.user.userId);
       res.status(200).json({ resumes });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+workspaceRouter.post(
+  "/resumes/analyze",
+  requireAuth,
+  uploadResumeMiddleware,
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
+      }
+
+      const parsed = analyzeResumeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: "Validation failed",
+          details: parsed.error.flatten().fieldErrors,
+        });
+        return;
+      }
+
+      const result = await analyzeResume(req.user.userId, {
+        ...(req.file ? { file: req.file } : {}),
+        ...(parsed.data.resumeId !== undefined ? { resumeId: parsed.data.resumeId } : {}),
+        countries: parsed.data.countries,
+      });
+
+      res.status(201).json({ result });
     } catch (err) {
       next(err);
     }

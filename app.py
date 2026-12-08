@@ -68,7 +68,7 @@ def _allowed_file(filename: str) -> bool:
 def _parse_countries(raw_countries) -> list[str]:
     if isinstance(raw_countries, list):
         cleaned = [str(c).strip() for c in raw_countries if str(c).strip()]
-        return cleaned or ["United States", "United Kingdom"]
+        return cleaned or ["India", "United States", "United Kingdom"]
     if isinstance(raw_countries, str) and raw_countries.strip():
         try:
             parsed = json.loads(raw_countries)
@@ -80,7 +80,7 @@ def _parse_countries(raw_countries) -> list[str]:
             cleaned = [c.strip() for c in raw_countries.split(",") if c.strip()]
             if cleaned:
                 return cleaned
-    return ["United States", "United Kingdom"]
+    return ["India", "United States", "United Kingdom"]
 
 
 @app.route("/health", methods=["GET"])

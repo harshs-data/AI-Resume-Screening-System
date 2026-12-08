@@ -1,8 +1,10 @@
+import fs from "node:fs/promises";
 import { type UserFeedback, type UserResult, type UserResume } from "@prisma/client";
 import { prisma } from "../db/prisma";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import type { CreateFeedbackInput } from "../schemas/workspace.schema";
+import { analyzeWithMlService } from "./ml.service";
 import type {
   AnalysisDetailDto,
   AnalysisSummaryDto,
@@ -221,4 +223,106 @@ export async function listUserFeedback(userId: number): Promise<FeedbackDto[]> {
     orderBy: { createdAt: "desc" },
   });
   return rows.map(toFeedbackDto);
+}
+
+export async function analyzeResume(
+  userId: number,
+  params: {
+    file?: Express.Multer.File;
+    resumeId?: number;
+    countries: string[];
+  }
+): Promise<AnalysisDetailDto> {
+  let targetPath: string;
+  let originalFilename: string;
+  let existingResumeId: number | null = null;
+
+  if (params.file) {
+    targetPath = params.file.path;
+    originalFilename = params.file.originalname;
+  } else if (params.resumeId !== undefined) {
+    const saved = await prisma.userResume.findFirst({
+      where: { id: params.resumeId, userId },
+    });
+    if (!saved) {
+      throw new AppError(404, "Saved resume not found");
+    }
+    targetPath = saved.filepath;
+    originalFilename = saved.filename;
+    existingResumeId = saved.id;
+  } else {
+    throw new AppError(400, "Upload a resume file or provide a valid resumeId");
+  }
+
+  let mlResult;
+  try {
+    mlResult = await analyzeWithMlService({
+      filePath: targetPath,
+      originalFilename,
+      countries: params.countries,
+    });
+  } catch (err) {
+    if (params.file) {
+      await fs.unlink(params.file.path).catch(() => {});
+    }
+    throw err;
+  }
+
+  const firstItem = mlResult.results[0] as { final_score?: unknown } | undefined;
+  const topScore =
+    firstItem && typeof firstItem.final_score === "number"
+      ? firstItem.final_score
+      : 0;
+
+  const storedPayload = JSON.stringify({
+    results: mlResult.results,
+    skills: mlResult.skills,
+    experience: mlResult.experience,
+    processingTime: mlResult.processing_time,
+  });
+
+  const savedResult = await prisma.$transaction(async (tx) => {
+    let resumeId = existingResumeId;
+    if (resumeId === null) {
+      const createdResume = await tx.userResume.create({
+        data: {
+          userId,
+          filename: originalFilename,
+          filepath: targetPath,
+        },
+      });
+      resumeId = createdResume.id;
+    }
+
+    return tx.userResult.create({
+      data: {
+        userId,
+        resumeId,
+        resultJson: storedPayload,
+        countries: JSON.stringify(mlResult.countries),
+        totalJobs: mlResult.total_jobs,
+        topScore,
+        domain: mlResult.domain.domain_label,
+      },
+      include: { resume: { select: { filename: true } } },
+    });
+  });
+
+  logger.info(
+    {
+      userId,
+      resultId: savedResult.id,
+      domain: savedResult.domain,
+      topScore: savedResult.topScore,
+    },
+    "Resume screening completed and saved"
+  );
+
+  return {
+    ...toAnalysisSummaryDto(savedResult),
+    results: mlResult.results,
+    skills: mlResult.skills,
+    experience: mlResult.experience,
+    processingTime: mlResult.processing_time,
+  };
 }

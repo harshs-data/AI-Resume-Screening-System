@@ -6,7 +6,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # SerpAPI
 SERPAPI_KEY = os.getenv("SERPAPI_KEY","2b20f1196cb5307438d3cf57985c63e4138042acc6729d0c42f8979fa6892880")
-ALL_COUNTRIES = ["Pakistan","United States","United Kingdom","China","Germany","Italy","Turkey","United Arab Emirates"]
+ALL_COUNTRIES = ["India","Pakistan","United States","United Kingdom","China","Germany","Italy","Turkey","United Arab Emirates"]
 SERPAPI_LOCATIONS = ALL_COUNTRIES  # default; user picks subset at runtime
 
 JOB_EXCLUDE_KEYWORDS = ["course","courses","training","bootcamp","certification",
